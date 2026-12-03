@@ -1,0 +1,82 @@
+name: Verify Wayland clipboard MIME preference
+
+on:
+  push:
+    branches:
+      - verify/22887-wayland-clipboard-mime-preference
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wayland:
+    name: Wayland unit tests (${{ matrix.phase }})
+    if: github.repository == 'NYGsatoshi/Avalonia'
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - phase: before
+            ref: 80df995c7849d70d716a0c76d109323ddd0f5815
+          - phase: after
+            ref: edf2946ebe509ddf1a3aa629f97854237e017882
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+      - name: Build and run the Wayland unit test project
+        env:
+          PHASE: ${{ matrix.phase }}
+          DOTNET_CLI_TELEMETRY_OPTOUT: 1
+        shell: bash
+        run: |
+          set +e
+          dotnet test --project tests/Avalonia.Wayland.UnitTests/Avalonia.Wayland.UnitTests.csproj --configuration Release --report-trx --results-directory "$RUNNER_TEMP/wayland-results"
+          result=$?
+          set -e
+          export TEST_EXIT_CODE="$result"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          files = list((pathlib.Path(os.environ["RUNNER_TEMP"]) / "wayland-results").rglob("*.trx"))
+          assert len(files) == 1, f"Expected one TRX, got {files}"
+          root = ET.parse(files[0]).getroot()
+          rows = root.findall(".//{*}UnitTestResult")
+          assert rows, "No tests executed"
+          added = [row for row in rows if "WaylandClipboardMimeTests" in row.attrib["testName"]]
+          assert len(added) == 13, f"Expected 13 added cases, got {len(added)}"
+          failed = [row for row in rows if row.attrib["outcome"] == "Failed"]
+          other = [row for row in rows if row.attrib["outcome"] not in ("Passed", "Failed")]
+          assert not other, [(r.attrib["testName"], r.attrib["outcome"]) for r in other]
+          for row in failed:
+              print("FAILED:", row.attrib["testName"])
+          print(f"Executed {len(rows)} tests: {len(failed)} failed")
+          if os.environ["PHASE"] == "before":
+              expected = [
+                  "Text_Prefers_Explicit_Utf8_Regardless_Of_Offer_Order",
+                  "Text_Preference_Preserves_Other_Formats_And_Their_Order",
+                  "Text_Preference_Selects_Original_Bytes_Instead_Of_Escaped_Plain_Text",
+              ]
+              assert int(os.environ["TEST_EXIT_CODE"]) != 0, "Expected a test failure"
+              assert len(failed) == 3, "Expected exactly three regression failures"
+              for name in expected:
+                  matches = [r for r in failed if "WaylandClipboardMimeTests." + name in r.attrib["testName"]]
+                  assert len(matches) == 1, f"Expected one failure of {name}"
+          else:
+              assert int(os.environ["TEST_EXIT_CODE"]) == 0 and not failed, "Tests did not pass"
+          PY
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: wayland-${{ matrix.phase }}-trx
+          path: ${{ runner.temp }}/wayland-results
+          if-no-files-found: warn

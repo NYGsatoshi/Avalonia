@@ -54,8 +54,13 @@ class WaylandDataTransfer : IDataTransfer, IAsyncDataTransfer
         foreach (var mime in mimeTypes)
         {
             var format = WaylandMimeMapper.FromMimeType(mime);
-            if (format != null && formatToMime.TryAdd(format, mime))
+            if (format == null)
+                continue;
+
+            if (formatToMime.TryAdd(format, mime))
                 formats.Add(format);
+            else if (DataFormat.Text.Equals(format) && mime == WaylandMimeMapper.MimeTextPlainUtf8)
+                formatToMime[format] = mime;
         }
         return (formats.ToArray(), formatToMime);
     }

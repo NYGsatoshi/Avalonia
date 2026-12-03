@@ -1,0 +1,58 @@
+name: Verify native Wayland clipboard round trip
+on:
+  push:
+    branches: [verify/22887-wayland-clipboard-mime-preference]
+    paths:
+      - '.github/workflows/verify-wayland-native-22887.yml'
+      - 'verification/wayland-22887/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'NYGsatoshi/Avalonia'
+    name: Native Wayland (${{ matrix.phase }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - phase: before
+            ref: 80df995c7849d70d716a0c76d109323ddd0f5815
+          - phase: after
+            ref: edf2946ebe509ddf1a3aa629f97854237e017882
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: source/global.json
+      - name: Install Wayland compositor and client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sway wl-clipboard libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
+      - name: Build native Avalonia probe against the exact source
+        working-directory: source
+        run: |
+          mkdir -p samples/WaylandClipboardProbe
+          cp ../harness/verification/wayland-22887/Probe.csproj ../harness/verification/wayland-22887/Program.cs samples/WaylandClipboardProbe/
+          dotnet build samples/WaylandClipboardProbe/Probe.csproj --configuration Release -o "$RUNNER_TEMP/probe"
+      - name: Exercise native clipboard and TextBox on Sway
+        working-directory: source
+        run: |
+          dbus-run-session -- bash ../harness/verification/wayland-22887/run.sh '${{ matrix.phase }}' "$GITHUB_WORKSPACE/harness/verification/wayland-22887" "$RUNNER_TEMP/probe/Probe.dll" "$RUNNER_TEMP/native-logs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-wayland-${{ matrix.phase }}
+          path: ${{ runner.temp }}/native-logs
+          if-no-files-found: warn

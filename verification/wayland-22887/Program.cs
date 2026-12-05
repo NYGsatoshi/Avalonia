@@ -15,7 +15,8 @@ public sealed class ProbeApp : Application
 
     public override void OnFrameworkInitializationCompleted()
     {
-        var lifetime = (IClassicDesktopStyleApplicationLifetime)ApplicationLifetime!;
+        if (ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime lifetime)
+            throw new InvalidOperationException("The clipboard probe requires the desktop application lifetime.");
         var textBox = new TextBox();
         var window = new Window { Title = "Wayland Clipboard Probe", Width = 420, Height = 180, Content = textBox };
         lifetime.MainWindow = window;

@@ -34,6 +34,25 @@ test -S "$ipc"
 export WAYLAND_DISPLAY="$(basename "$socket")" SWAYSOCK="$ipc"
 swaymsg -t get_version > "$logs/compositor-version.json"
 swaymsg -t get_seats > "$logs/seats.json"
+cat /etc/os-release > "$logs/os-release.log"
+sway --version | tee "$logs/sway-version.log"
+timeout 10s wayland-info > "$logs/wayland-info.log"
+python3 - "$logs/wayland-info.log" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    info = f.read()
+versions = {name: int(version) for name, version in re.findall(
+    r"interface:\s*'([^']+)',\s*version:\s*(\d+)", info)}
+required = {"wl_shm": 1, "wl_compositor": 4, "xdg_wm_base": 3,
+            "wl_data_device_manager": 3, "wl_seat": 1, "zwlr_data_control_manager_v1": 1}
+for name, minimum in required.items():
+    actual = versions.get(name, 0)
+    print(f"{name}: advertised={actual}, required={minimum}")
+    if actual < minimum:
+        sys.exit(f"Incompatible compositor: {name} requires version {minimum} or newer")
+PY
 
 wayland-scanner client-header "$harness/wlr-data-control.xml" "$logs/data-control.h"
 wayland-scanner private-code "$harness/wlr-data-control.xml" "$logs/data-control.c"

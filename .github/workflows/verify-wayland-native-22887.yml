@@ -12,7 +12,7 @@ jobs:
   native:
     if: github.repository == 'NYGsatoshi/Avalonia'
     name: Native Wayland (${{ matrix.phase }})
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -39,7 +39,7 @@ jobs:
       - name: Install Wayland compositor and client tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends sway wl-clipboard libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
+          sudo apt-get install -y --no-install-recommends sway wl-clipboard wayland-utils libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
       - name: Build Avalonia XAML tasks before resource compilation
         working-directory: source
         run: |

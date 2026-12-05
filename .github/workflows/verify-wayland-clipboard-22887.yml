@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - verify/22887-wayland-clipboard-mime-preference
+    paths:
+      - '.github/workflows/verify-wayland-clipboard-22887.yml'
   workflow_dispatch:
 
 permissions:

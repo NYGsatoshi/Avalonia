@@ -18,6 +18,7 @@ cleanup() {
     rm -rf "$XDG_RUNTIME_DIR"
 }
 trap cleanup EXIT
+trap 'code=$?; if [[ $code != 0 ]]; then echo "Native probe failed (exit $code)"; for file in "$logs"/*.log; do if [[ -f "$file" ]]; then echo "=== $file ==="; tail -n 80 "$file"; fi; done; fi' ERR
 printf 'xwayland disable\noutput * resolution 1024x768\nseat seat0 fallback true\n' > "$XDG_RUNTIME_DIR/sway.conf"
 sway -c "$XDG_RUNTIME_DIR/sway.conf" -d >"$logs/sway.log" 2>&1 &
 sway_pid=$!

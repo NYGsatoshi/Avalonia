@@ -40,16 +40,23 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends sway wl-clipboard libwayland-dev wayland-protocols libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
+      - name: Build Avalonia XAML tasks before resource compilation
+        working-directory: source
+        run: |
+          test "$(git rev-parse HEAD)" = '${{ matrix.ref }}'
+          dotnet build src/Avalonia.Build.Tasks/Avalonia.Build.Tasks.csproj --configuration Release
+          test -s src/Avalonia.Build.Tasks/bin/Release/netstandard2.0/Avalonia.Build.Tasks.dll
       - name: Build native Avalonia probe against the exact source
         working-directory: source
         run: |
           mkdir -p samples/WaylandClipboardProbe
           cp ../harness/verification/wayland-22887/Probe.csproj ../harness/verification/wayland-22887/Program.cs samples/WaylandClipboardProbe/
-          dotnet build samples/WaylandClipboardProbe/Probe.csproj --configuration Release -o "$RUNNER_TEMP/probe"
+          dotnet build samples/WaylandClipboardProbe/Probe.csproj --configuration Release
+          test -s samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll
       - name: Exercise native clipboard and TextBox on Sway
         working-directory: source
         run: |
-          dbus-run-session -- bash ../harness/verification/wayland-22887/run.sh '${{ matrix.phase }}' "$GITHUB_WORKSPACE/harness/verification/wayland-22887" "$RUNNER_TEMP/probe/Probe.dll" "$RUNNER_TEMP/native-logs"
+          dbus-run-session -- bash ../harness/verification/wayland-22887/run.sh '${{ matrix.phase }}' "$GITHUB_WORKSPACE/harness/verification/wayland-22887" "$GITHUB_WORKSPACE/source/samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll" "$RUNNER_TEMP/native-logs"
       - uses: actions/upload-artifact@v7
         if: always()
         with:

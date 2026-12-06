@@ -45,7 +45,7 @@ jobs:
           printf 'Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1001\n\nPackage: firefox\nPin: release o=Ubuntu\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/wayland-firefox
           sudo apt-get update
           apt-cache policy firefox
-          sudo apt-get install -y --no-install-recommends firefox sway wl-clipboard wayland-utils wtype wlrctl grim libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
+          sudo apt-get install -y --no-install-recommends firefox sway wl-clipboard wayland-utils grim libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
           dpkg-query -W firefox
       - name: Build both exact source commits
         shell: bash

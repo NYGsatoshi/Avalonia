@@ -11,8 +11,10 @@ export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman WLR_LIBI
 export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=wayland
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK
 browser_pid=
+input_pid=
 sway_pid=
 cleanup() {
+    if [[ -n "$input_pid" ]]; then kill "$input_pid" 2>/dev/null || true; wait "$input_pid" 2>/dev/null || true; fi
     if [[ -n "$browser_pid" ]]; then kill "$browser_pid" 2>/dev/null || true; wait "$browser_pid" 2>/dev/null || true; fi
     if [[ -n "$sway_pid" ]]; then kill "$sway_pid" 2>/dev/null || true; wait "$sway_pid" 2>/dev/null || true; fi
     rm -rf "$XDG_RUNTIME_DIR"
@@ -57,7 +59,33 @@ PY
 # No X11 fallback is available in this session.
 export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland
 firefox --version | tee "$logs/firefox-version.log"
-dpkg-query -W firefox libgtk-3-0t64 sway wl-clipboard wtype wlrctl grim > "$logs/packages.log" || dpkg-query -W firefox sway wl-clipboard wtype wlrctl grim > "$logs/packages.log"
+dpkg-query -W firefox libgtk-3-0t64 sway wl-clipboard grim libwayland-dev libxkbcommon-dev > "$logs/packages.log" || dpkg-query -W firefox sway wl-clipboard grim libwayland-dev libxkbcommon-dev > "$logs/packages.log"
+
+# Obtain fixed upstream protocol definitions, verifying their Git blob hashes.
+mkdir -p "$logs/input-build"
+build="$logs/input-build"
+curl -fsSL --retry 3 https://raw.githubusercontent.com/atx/wtype/d71be3a7b3f93b534a2823fd68cabd7ac2a02359/protocol/virtual-keyboard-unstable-v1.xml -o "$build/virtual-keyboard.xml"
+curl -fsSL --retry 3 https://raw.githubusercontent.com/swaywm/wlr-protocols/b010a03648b88d143236de193bddbfea0c08bc84/unstable/wlr-virtual-pointer-unstable-v1.xml -o "$build/virtual-pointer.xml"
+test "$(git hash-object "$build/virtual-keyboard.xml")" = 5095c91b817b820edda92f0f5f8d8d0aebd0a22e
+test "$(git hash-object "$build/virtual-pointer.xml")" = ea243e7c80e4e19f3a19bf35f0c4b1e8ddee8471
+for protocol in virtual-keyboard virtual-pointer; do
+    wayland-scanner client-header "$build/$protocol.xml" "$build/$protocol.h"
+    wayland-scanner private-code "$build/$protocol.xml" "$build/$protocol.c"
+done
+cc -std=c11 -O2 -I"$build" "$harness/input.c" "$build/virtual-keyboard.c" "$build/virtual-pointer.c" \
+    $(pkg-config --cflags --libs wayland-client xkbcommon) -o "$build/input"
+mkfifo "$XDG_RUNTIME_DIR/input.fifo"
+exec 9<>"$XDG_RUNTIME_DIR/input.fifo"
+WAYLAND_DEBUG=client "$build/input" <&9 >"$logs/input.log" 2>"$logs/input-wayland.log" &
+input_pid=$!
+for _ in $(seq 1 100); do
+    if grep -qx 'READY seat0' "$logs/input.log"; then break; fi
+    kill -0 "$input_pid"
+    sleep .1
+done
+grep -qx 'READY seat0' "$logs/input.log"
+swaymsg -t get_seats > "$logs/seats-with-input.json"
+swaymsg -t get_inputs > "$logs/persistent-inputs.json"
 profile="$XDG_RUNTIME_DIR/firefox-profile"
 mkdir -p "$profile"
 cat > "$profile/user.js" <<'EOF'
@@ -121,6 +149,17 @@ def sway_command(command):
     result = json.loads(run("swaymsg", "-t", "command", command))
     assert result and all(item.get("success") for item in result), result
 
+def input_command(command, ack):
+    fifo = Path(os.environ["XDG_RUNTIME_DIR"]) / "input.fifo"
+    with fifo.open("w") as stream:
+        stream.write(command + "\n")
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if ack in (logs / "input.log").read_text().splitlines():
+            return
+        time.sleep(.05)
+    raise RuntimeError("Persistent input helper did not acknowledge: " + command)
+
 def focus_and_select():
     sway_command("[con_id=" + str(node["id"]) + "] focus")
     current = find_node(tree(), "Clipboard 22887")
@@ -128,21 +167,19 @@ def focus_and_select():
     rect = current["rect"]
     x = rect["x"] + rect["width"] // 2
     y = rect["y"] + rect["height"] // 2
-    # A real Wayland virtual pointer click focuses the web content rather than
-    # the browser chrome. The page acknowledges the event and selected text.
-    run("wlrctl", "pointer", "move", "0", "0")
-    sway_command(f"seat seat0 cursor set {x} {y}")
-    run("wlrctl", "pointer", "click")
+    outputs = json.loads(run("swaymsg", "-t", "get_outputs"))
+    active = [o for o in outputs if o.get("active")]
+    assert len(active) == 1, active
+    output_rect = active[0]["rect"]
+    assert output_rect["x"] == output_rect["y"] == 0, output_rect
+    input_command(f"click {x} {y} {output_rect['width']} {output_rect['height']}", "ACK click")
     return wait_window("Clipboard 22887 ARMED", 5)
 
 try:
     armed = focus_and_select()
     print("FIREFOX_FOCUSED_SELECTION:", armed["name"], flush=True)
     (logs / "armed-window.json").write_text(json.dumps(armed, ensure_ascii=False, indent=2))
-    # Keep the virtual keyboard alive while the compositor delivers the new
-    # seat capability/keymap, then send Ctrl+C with separated press/release.
-    run("wtype", "-s", "1200", "-M", "ctrl", "-s", "150", "c",
-        "-s", "150", "-m", "ctrl", "-s", "1000")
+    input_command("copy", "ACK copy")
     copied = wait_window("Clipboard 22887 COPIED", 10)
     (logs / "copied-window.json").write_text(json.dumps(copied, ensure_ascii=False, indent=2))
     print("FIREFOX_NATIVE_COPY_EVENT:", copied["name"], flush=True)
@@ -173,6 +210,15 @@ while True:
 
 (logs / "firefox-offers.log").write_text("\n".join(types) + "\n")
 print("FIREFOX_OFFERS:", types, flush=True)
+# Independently verify Firefox published its own Wayland data source, not a
+# clipboard value supplied by the test harness.
+browser_trace = (logs / "firefox.log").read_text(errors="replace")
+source_events = [line for line in browser_trace.splitlines()
+                 if re.search(r"wl_data_source[#@]\d+\.offer\(|wl_data_device[#@]\d+\.set_selection\(", line)]
+(logs / "firefox-source-events.log").write_text("\n".join(source_events) + "\n")
+assert any(".set_selection(" in line and "wl_data_source" in line for line in source_events), source_events
+assert any('.offer("' + mime + '")' in line for mime in known for line in source_events), source_events
+print("\n".join(source_events), flush=True)
 payloads = {}
 for i, mime in enumerate(types):
     if mime.startswith("text/") or mime in ("UTF8_STRING", "STRING", "TEXT", "COMPOUND_TEXT"):

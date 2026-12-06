@@ -1,0 +1,65 @@
+name: Verify Firefox clipboard on GNOME Mutter
+on:
+  push:
+    branches: [verify/22887-wayland-clipboard-mime-preference]
+    paths:
+      - '.github/workflows/verify-wayland-mutter-22887.yml'
+      - 'verification/mutter-22887/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mutter:
+    if: github.repository == 'NYGsatoshi/Avalonia'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 80df995c7849d70d716a0c76d109323ddd0f5815
+          path: before
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: edf2946ebe509ddf1a3aa629f97854237e017882
+          path: after
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: before/global.json
+      - name: Install official Firefox DEB and compositor dependencies
+        shell: bash
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL --retry 3 https://packages.mozilla.org/apt/repo-signing-key.gpg -o "$RUNNER_TEMP/mozilla.asc"
+          fingerprint="$(gpg --show-keys --with-colons "$RUNNER_TEMP/mozilla.asc" | awk -F: '$1=="fpr" {print $10; exit}')"
+          test "$fingerprint" = 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3
+          sudo install -m 0644 "$RUNNER_TEMP/mozilla.asc" /etc/apt/keyrings/packages.mozilla.org.asc
+          printf 'Types: deb\nURIs: https://packages.mozilla.org/apt\nSuites: mozilla\nComponents: main\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n' | sudo tee /etc/apt/sources.list.d/mozilla.sources
+          printf 'Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1001\n\nPackage: firefox\nPin: release o=Ubuntu\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/wayland-firefox
+          sudo apt-get update
+          apt-cache policy firefox
+          sudo apt-get install -y --no-install-recommends firefox gnome-shell mutter python3-gi pipewire wayland-utils libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
+          dpkg-query -W firefox
+      - name: Install pinned Mozilla geckodriver
+        run: |
+          mkdir -p "$RUNNER_TEMP/geckodriver"
+          curl -fsSL --retry 3 https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-linux64.tar.gz -o "$RUNNER_TEMP/geckodriver.tar.gz"
+          echo 'e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e  '"$RUNNER_TEMP/geckodriver.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/geckodriver.tar.gz" -C "$RUNNER_TEMP/geckodriver" geckodriver
+          echo "$RUNNER_TEMP/geckodriver" >> "$GITHUB_PATH"
+      - name: Compare both versions against Firefox in an isolated GNOME session
+        run: |
+          dbus-run-session -- bash harness/verification/mutter-22887/run.sh "$GITHUB_WORKSPACE/before/samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll" "$GITHUB_WORKSPACE/after/samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll" "$RUNNER_TEMP/mutter-logs" "$GITHUB_WORKSPACE/harness/verification/mutter-22887"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: firefox-mutter-evidence
+          path: ${{ runner.temp }}/mutter-logs
+          if-no-files-found: warn

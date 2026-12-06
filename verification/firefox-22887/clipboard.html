@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Clipboard 22887</title>
+<p><span id="payload">日本時間</span></p>
+<script>
+const select = () => {
+    const range = document.createRange();
+    range.selectNodeContents(document.getElementById("payload"));
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    if (selection.toString() === "日本時間" && !document.title.includes("COPIED"))
+        document.title = "Clipboard 22887 READY";
+};
+window.addEventListener("load", select);
+window.addEventListener("focus", select);
+document.addEventListener("copy", () => {
+    if (window.getSelection().toString() === "日本時間")
+        document.title = "Clipboard 22887 COPIED";
+});
+</script>

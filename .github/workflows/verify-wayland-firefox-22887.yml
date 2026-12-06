@@ -1,0 +1,73 @@
+name: Verify Firefox native Wayland clipboard interoperability
+on:
+  push:
+    branches: [verify/22887-wayland-clipboard-mime-preference]
+    paths:
+      - '.github/workflows/verify-wayland-firefox-22887.yml'
+      - 'verification/firefox-22887/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  firefox:
+    if: github.repository == 'NYGsatoshi/Avalonia'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: 80df995c7849d70d716a0c76d109323ddd0f5815
+          path: before
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: edf2946ebe509ddf1a3aa629f97854237e017882
+          path: after
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: before/global.json
+      - name: Install official Firefox DEB and compositor dependencies
+        shell: bash
+        run: |
+          sudo install -d -m 0755 /etc/apt/keyrings
+          curl -fsSL --retry 3 https://packages.mozilla.org/apt/repo-signing-key.gpg -o "$RUNNER_TEMP/mozilla.asc"
+          fingerprint="$(gpg --show-keys --with-colons "$RUNNER_TEMP/mozilla.asc" | awk -F: '$1=="fpr" {print $10; exit}')"
+          test "$fingerprint" = 35BAA0B33E9EB396F59CA838C0BA5CE6DC6315A3
+          sudo install -m 0644 "$RUNNER_TEMP/mozilla.asc" /etc/apt/keyrings/packages.mozilla.org.asc
+          printf 'Types: deb\nURIs: https://packages.mozilla.org/apt\nSuites: mozilla\nComponents: main\nSigned-By: /etc/apt/keyrings/packages.mozilla.org.asc\n' | sudo tee /etc/apt/sources.list.d/mozilla.sources
+          printf 'Package: firefox\nPin: origin packages.mozilla.org\nPin-Priority: 1001\n\nPackage: firefox\nPin: release o=Ubuntu\nPin-Priority: -1\n' | sudo tee /etc/apt/preferences.d/wayland-firefox
+          sudo apt-get update
+          apt-cache policy firefox
+          sudo apt-get install -y --no-install-recommends firefox sway wl-clipboard wayland-utils wtype libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
+          dpkg-query -W firefox
+      - name: Build both exact source commits
+        shell: bash
+        run: |
+          for phase in before after; do
+            (
+              cd "$phase"
+              if [[ "$phase" == before ]]; then expected=80df995c7849d70d716a0c76d109323ddd0f5815; else expected=edf2946ebe509ddf1a3aa629f97854237e017882; fi
+              test "$(git rev-parse HEAD)" = "$expected"
+              dotnet build src/Avalonia.Build.Tasks/Avalonia.Build.Tasks.csproj --configuration Release
+              mkdir -p samples/WaylandClipboardProbe
+              cp ../harness/verification/wayland-22887/{Probe.csproj,Program.cs} samples/WaylandClipboardProbe/
+              dotnet build samples/WaylandClipboardProbe/Probe.csproj --configuration Release
+              test -s samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll
+            )
+          done
+      - name: Compare both versions against the same Firefox clipboard selection
+        run: |
+          dbus-run-session -- bash harness/verification/firefox-22887/run.sh "$GITHUB_WORKSPACE/before/samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll" "$GITHUB_WORKSPACE/after/samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll" "$RUNNER_TEMP/firefox-logs" "$GITHUB_WORKSPACE/harness/verification/firefox-22887"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: firefox-native-wayland-evidence
+          path: ${{ runner.temp }}/firefox-logs
+          if-no-files-found: warn

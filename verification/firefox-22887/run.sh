@@ -1,0 +1,189 @@
+#!/usr/bin/env bash
+set -euo pipefail
+before="$1"
+after="$2"
+logs="$3"
+harness="$4"
+mkdir -p "$logs"
+export XDG_RUNTIME_DIR="$(mktemp -d)"
+chmod 700 "$XDG_RUNTIME_DIR"
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1
+export LIBGL_ALWAYS_SOFTWARE=1 XDG_SESSION_TYPE=wayland
+unset DISPLAY WAYLAND_DISPLAY SWAYSOCK
+browser_pid=
+sway_pid=
+cleanup() {
+    if [[ -n "$browser_pid" ]]; then kill "$browser_pid" 2>/dev/null || true; wait "$browser_pid" 2>/dev/null || true; fi
+    if [[ -n "$sway_pid" ]]; then kill "$sway_pid" 2>/dev/null || true; wait "$sway_pid" 2>/dev/null || true; fi
+    rm -rf "$XDG_RUNTIME_DIR"
+}
+trap cleanup EXIT
+trap 'code=$?; if [[ $code != 0 ]]; then echo "Firefox probe failed (exit $code)"; for file in "$logs"/*.log; do if [[ -f "$file" ]]; then echo "=== $file ==="; tail -n 80 "$file"; fi; done; fi' ERR
+printf 'xwayland disable\noutput * resolution 1024x768\nseat seat0 fallback true\n' > "$XDG_RUNTIME_DIR/sway.conf"
+sway -c "$XDG_RUNTIME_DIR/sway.conf" -d >"$logs/sway.log" 2>&1 &
+sway_pid=$!
+for _ in $(seq 1 100); do
+    socket="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' | head -n1)"
+    ipc="$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc.*.sock' | head -n1)"
+    if [[ -n "$socket" && -n "$ipc" ]]; then break; fi
+    kill -0 "$sway_pid"
+    sleep .1
+done
+test -S "$socket"
+test -S "$ipc"
+export WAYLAND_DISPLAY="$(basename "$socket")" SWAYSOCK="$ipc"
+swaymsg -t get_version > "$logs/compositor-version.json"
+swaymsg -t get_seats > "$logs/seats.json"
+cat /etc/os-release > "$logs/os-release.log"
+sway --version | tee "$logs/sway-version.log"
+timeout 10s wayland-info > "$logs/wayland-info.log"
+python3 - "$logs/wayland-info.log" <<'PY'
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    info = f.read()
+versions = {name: int(version) for name, version in re.findall(
+    r"interface:\s*'([^']+)',\s*version:\s*(\d+)", info)}
+required = {"wl_shm": 1, "wl_compositor": 4, "xdg_wm_base": 3,
+            "wl_data_device_manager": 3, "wl_seat": 1, "zwlr_data_control_manager_v1": 1}
+for name, minimum in required.items():
+    actual = versions.get(name, 0)
+    print(f"{name}: advertised={actual}, required={minimum}")
+    if actual < minimum:
+        sys.exit(f"Incompatible compositor: {name} requires version {minimum} or newer")
+PY
+
+# No X11 fallback is available in this session.
+export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland
+firefox --version | tee "$logs/firefox-version.log"
+dpkg-query -W firefox libgtk-3-0t64 sway wl-clipboard wtype > "$logs/packages.log" || dpkg-query -W firefox sway wl-clipboard wtype > "$logs/packages.log"
+profile="$XDG_RUNTIME_DIR/firefox-profile"
+mkdir -p "$profile"
+cat > "$profile/user.js" <<'EOF'
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("browser.startup.page", 0);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("datareporting.healthreport.uploadEnabled", false);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+EOF
+cp "$harness/clipboard.html" "$XDG_RUNTIME_DIR/clipboard.html"
+WAYLAND_DEBUG=client /usr/bin/firefox --no-remote --new-instance --profile "$profile" "file://$XDG_RUNTIME_DIR/clipboard.html" >"$logs/firefox.log" 2>&1 &
+browser_pid=$!
+
+python3 - "$before" "$after" "$logs" <<'PY'
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+before, after = sys.argv[1:3]
+logs = Path(sys.argv[3])
+original = "日本時間"
+plain, utf8 = "text/plain", "text/plain;charset=utf-8"
+known = (plain, utf8)
+
+def run(*args, timeout=10):
+    return subprocess.check_output(args, timeout=timeout)
+
+def tree():
+    return json.loads(run("swaymsg", "-t", "get_tree"))
+
+def find_node(node, title):
+    if node.get("name") and title in node["name"] and node.get("app_id"):
+        return node
+    for child in node.get("nodes", []) + node.get("floating_nodes", []):
+        found = find_node(child, title)
+        if found:
+            return found
+    return None
+
+def wait_window(title, seconds=45):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        node = find_node(tree(), title)
+        if node:
+            return node
+        time.sleep(.25)
+    (logs / "sway-tree.json").write_text(json.dumps(tree(), ensure_ascii=False, indent=2))
+    raise RuntimeError("Window not found: " + title)
+
+node = wait_window("Clipboard 22887 READY")
+assert node.get("shell") in (None, "xdg_shell"), node
+assert "firefox" in node["app_id"].lower(), node
+(logs / "browser-window.json").write_text(json.dumps(node, ensure_ascii=False, indent=2))
+run("swaymsg", "[con_id=" + str(node["id"]) + "]", "focus")
+time.sleep(.5)
+run("wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl")
+wait_window("Clipboard 22887 COPIED", 15)
+
+def offer_list():
+    return run("wl-paste", "--list-types").decode("utf-8").splitlines()
+
+deadline = time.monotonic() + 10
+while True:
+    try:
+        types = offer_list()
+        if types:
+            break
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        pass
+    if time.monotonic() >= deadline:
+        raise RuntimeError("Firefox did not publish a clipboard offer")
+    time.sleep(.2)
+
+(logs / "firefox-offers.log").write_text("\n".join(types) + "\n")
+print("FIREFOX_OFFERS:", types, flush=True)
+payloads = {}
+for i, mime in enumerate(types):
+    if mime.startswith("text/") or mime in ("UTF8_STRING", "STRING", "TEXT", "COMPOUND_TEXT"):
+        data = run("wl-paste", "--no-newline", "--type", mime)
+        (logs / f"offer-{i}.bin").write_bytes(data)
+        payloads[mime] = data
+        print("FIREFOX_PAYLOAD:", mime, repr(data), flush=True)
+
+recognized = [mime for mime in types if mime in known]
+assert recognized, "No MIME type recognized as text by the existing Avalonia mapper"
+before_mime = recognized[0]
+after_mime = utf8 if utf8 in recognized else plain
+expected_before = payloads[before_mime].decode("utf-8")
+# This is an independent assertion of correctness, not an expectation derived
+# from the fixed implementation.
+assert payloads[after_mime] == original.encode(), "Preferred Firefox payload is not the original UTF-8"
+
+for phase, probe, mime, expected in (
+    ("before", before, before_mime, expected_before),
+    ("after", after, after_mime, original),
+):
+    assert offer_list() == types, "Clipboard offers changed between controls"
+    for candidate in recognized:
+        assert run("wl-paste", "--no-newline", "--type", candidate) == payloads[candidate], "Clipboard data changed"
+    env = dict(os.environ, WAYLAND_DEBUG="client")
+    log = logs / (phase + ".probe.log")
+    with log.open("wb") as output:
+        result = subprocess.run(["dotnet", probe, expected], env=env, stdout=output, stderr=subprocess.STDOUT, timeout=40)
+    body = log.read_text(errors="replace")
+    print("\n".join(line for line in body.splitlines() if line.startswith(("Clipboard:", "TextBox:", "PROBE_PASS"))), flush=True)
+    if result.returncode:
+        print("\n".join(body.splitlines()[-100:]), flush=True)
+    assert result.returncode == 0 and "PROBE_PASS" in body.splitlines(), f"{phase}: probe failed"
+    receives = [m for m in re.findall(r'\.receive\("([^"]+)"', body) if m in known]
+    assert receives == [mime, mime], (phase, receives, mime)
+    print(f"FIREFOX_CASE_PASS: {phase} mime={mime} result={expected!r}", flush=True)
+
+result = {
+    "offers": types,
+    "before_mime": before_mime,
+    "after_mime": after_mime,
+    "before_reproduced": expected_before != original,
+    "before_matches_reported_escape": expected_before == "".join("\\%02X" % b for b in original.encode()),
+    "after_correct": True,
+}
+(logs / "comparison.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+print("FIREFOX_COMPARISON:", json.dumps(result, ensure_ascii=False), flush=True)
+PY

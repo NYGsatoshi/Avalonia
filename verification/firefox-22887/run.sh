@@ -57,7 +57,7 @@ PY
 # No X11 fallback is available in this session.
 export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland
 firefox --version | tee "$logs/firefox-version.log"
-dpkg-query -W firefox libgtk-3-0t64 sway wl-clipboard wtype > "$logs/packages.log" || dpkg-query -W firefox sway wl-clipboard wtype > "$logs/packages.log"
+dpkg-query -W firefox libgtk-3-0t64 sway wl-clipboard wtype wlrctl grim > "$logs/packages.log" || dpkg-query -W firefox sway wl-clipboard wtype wlrctl grim > "$logs/packages.log"
 profile="$XDG_RUNTIME_DIR/firefox-profile"
 mkdir -p "$profile"
 cat > "$profile/user.js" <<'EOF'
@@ -117,10 +117,44 @@ node = wait_window("Clipboard 22887 READY")
 assert node.get("shell") in (None, "xdg_shell"), node
 assert "firefox" in node["app_id"].lower(), node
 (logs / "browser-window.json").write_text(json.dumps(node, ensure_ascii=False, indent=2))
-run("swaymsg", "[con_id=" + str(node["id"]) + "]", "focus")
-time.sleep(.5)
-run("wtype", "-M", "ctrl", "-k", "c", "-m", "ctrl")
-wait_window("Clipboard 22887 COPIED", 15)
+def sway_command(command):
+    result = json.loads(run("swaymsg", "-t", "command", command))
+    assert result and all(item.get("success") for item in result), result
+
+def focus_and_select():
+    sway_command("[con_id=" + str(node["id"]) + "] focus")
+    current = find_node(tree(), "Clipboard 22887")
+    assert current and current.get("focused"), current
+    rect = current["rect"]
+    x = rect["x"] + rect["width"] // 2
+    y = rect["y"] + rect["height"] // 2
+    # A real Wayland virtual pointer click focuses the web content rather than
+    # the browser chrome. The page acknowledges the event and selected text.
+    run("wlrctl", "pointer", "move", "0", "0")
+    sway_command(f"seat seat0 cursor set {x} {y}")
+    run("wlrctl", "pointer", "click")
+    return wait_window("Clipboard 22887 ARMED", 5)
+
+try:
+    armed = focus_and_select()
+    print("FIREFOX_FOCUSED_SELECTION:", armed["name"], flush=True)
+    (logs / "armed-window.json").write_text(json.dumps(armed, ensure_ascii=False, indent=2))
+    # Keep the virtual keyboard alive while the compositor delivers the new
+    # seat capability/keymap, then send Ctrl+C with separated press/release.
+    run("wtype", "-s", "1200", "-M", "ctrl", "-s", "150", "c",
+        "-s", "150", "-m", "ctrl", "-s", "1000")
+    copied = wait_window("Clipboard 22887 COPIED", 10)
+    (logs / "copied-window.json").write_text(json.dumps(copied, ensure_ascii=False, indent=2))
+    print("FIREFOX_NATIVE_COPY_EVENT:", copied["name"], flush=True)
+except Exception:
+    (logs / "copy-failure-tree.json").write_text(json.dumps(tree(), ensure_ascii=False, indent=2))
+    subprocess.run(["grim", str(logs / "copy-failure.png")], timeout=10, check=False)
+    browser_log = logs / "firefox.log"
+    events = [line for line in browser_log.read_text(errors="replace").splitlines()
+              if re.search(r"wl_keyboard[#@]|wl_pointer[#@]|wl_data_(?:device|source)[#@]", line)]
+    (logs / "input-protocol-events.log").write_text("\n".join(events) + "\n")
+    print("\n".join(events[-100:]), flush=True)
+    raise
 
 def offer_list():
     return run("wl-paste", "--list-types").decode("utf-8").splitlines()

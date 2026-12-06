@@ -1,21 +1,43 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Clipboard 22887</title>
-<p><span id="payload">日本時間</span></p>
+<style>
+    html, body { height: 100%; margin: 0; }
+    body { display: grid; place-items: center; font: 32px sans-serif; }
+    #payload { padding: 24px; }
+</style>
+<span id="payload" tabindex="0">日本時間</span>
 <script>
-const select = () => {
+const expected = "日本時間";
+const payload = document.getElementById("payload");
+function select() {
+    payload.focus({preventScroll: true});
     const range = document.createRange();
-    range.selectNodeContents(document.getElementById("payload"));
+    range.selectNodeContents(payload);
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    if (selection.toString() === "日本時間" && !document.title.includes("COPIED"))
-        document.title = "Clipboard 22887 READY";
-};
-window.addEventListener("load", select);
-window.addEventListener("focus", select);
-document.addEventListener("copy", () => {
-    if (window.getSelection().toString() === "日本時間")
+    return selection.toString() === expected;
+}
+window.addEventListener("load", () => {
+    if (select()) document.title = "Clipboard 22887 READY";
+});
+document.addEventListener("click", event => {
+    if (event.isTrusted && select() && document.hasFocus())
+        document.title = "Clipboard 22887 ARMED";
+    else
+        document.title = "Clipboard 22887 CLICK FAILED";
+});
+document.addEventListener("keydown", event => {
+    if (event.isTrusted && event.ctrlKey && event.key.toLowerCase() === "c")
+        document.title = "Clipboard 22887 COPY KEY";
+});
+document.addEventListener("copy", event => {
+    if (event.isTrusted && window.getSelection().toString() === expected)
         document.title = "Clipboard 22887 COPIED";
+    else
+        document.title = "Clipboard 22887 COPY MISMATCH";
+    // Do not cancel the default copy or populate clipboardData: Firefox must
+    // produce its normal clipboard MIME offers and payloads itself.
 });
 </script>

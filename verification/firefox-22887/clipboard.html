@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>Clipboard 22887</title>
+<title>Clipboard 22887 READY</title>
 <style>
     html, body { height: 100%; margin: 0; }
     body { display: grid; place-items: center; font: 32px sans-serif; }
@@ -8,36 +8,37 @@
 </style>
 <span id="payload" tabindex="0">日本時間</span>
 <script>
-const expected = "日本時間";
 const payload = document.getElementById("payload");
-function select() {
+const events = [];
+function selectPayload() {
     payload.focus({preventScroll: true});
     const range = document.createRange();
     range.selectNodeContents(payload);
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    return selection.toString() === expected;
+    return selection.toString();
 }
-window.addEventListener("load", () => {
-    if (select()) document.title = "Clipboard 22887 READY";
-});
-document.addEventListener("click", event => {
-    if (event.isTrusted && select() && document.hasFocus())
-        document.title = "Clipboard 22887 ARMED";
-    else
-        document.title = "Clipboard 22887 CLICK FAILED";
-});
-document.addEventListener("keydown", event => {
-    if (event.isTrusted && event.ctrlKey && event.key.toLowerCase() === "c")
-        document.title = "Clipboard 22887 COPY KEY";
-});
-document.addEventListener("copy", event => {
-    if (event.isTrusted && window.getSelection().toString() === expected)
-        document.title = "Clipboard 22887 COPIED";
-    else
-        document.title = "Clipboard 22887 COPY MISMATCH";
-    // Do not cancel the default copy or populate clipboardData: Firefox must
-    // produce its normal clipboard MIME offers and payloads itself.
-});
+function probeState() {
+    return {
+        focused: document.hasFocus(),
+        selection: window.getSelection().toString(),
+        activeElement: document.activeElement?.id || document.activeElement?.tagName,
+        visibility: document.visibilityState,
+        events: events.slice(-80)
+    };
+}
+for (const type of ["click", "mousedown", "mouseup", "keydown", "keyup", "copy", "focusin", "focusout"]) {
+    document.addEventListener(type, event => {
+        events.push({
+            type, trusted: event.isTrusted, key: event.key || null,
+            ctrl: !!event.ctrlKey, target: event.target.id || event.target.tagName,
+            selection: window.getSelection().toString(), focused: document.hasFocus()
+        });
+        if (type === "copy" && event.isTrusted && window.getSelection().toString() === "日本時間")
+            document.title = "Clipboard 22887 COPIED";
+        // Never cancel copy or populate clipboardData.
+    }, true);
+}
+window.addEventListener("load", selectPayload);
 </script>

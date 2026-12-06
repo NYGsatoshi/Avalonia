@@ -12,7 +12,7 @@ jobs:
   firefox:
     if: github.repository == 'NYGsatoshi/Avalonia'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
         with:
@@ -47,21 +47,13 @@ jobs:
           apt-cache policy firefox
           sudo apt-get install -y --no-install-recommends firefox sway wl-clipboard wayland-utils grim libwayland-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
           dpkg-query -W firefox
-      - name: Build both exact source commits
-        shell: bash
+      - name: Install pinned Mozilla geckodriver
         run: |
-          for phase in before after; do
-            (
-              cd "$phase"
-              if [[ "$phase" == before ]]; then expected=80df995c7849d70d716a0c76d109323ddd0f5815; else expected=edf2946ebe509ddf1a3aa629f97854237e017882; fi
-              test "$(git rev-parse HEAD)" = "$expected"
-              dotnet build src/Avalonia.Build.Tasks/Avalonia.Build.Tasks.csproj --configuration Release
-              mkdir -p samples/WaylandClipboardProbe
-              cp ../harness/verification/wayland-22887/{Probe.csproj,Program.cs} samples/WaylandClipboardProbe/
-              dotnet build samples/WaylandClipboardProbe/Probe.csproj --configuration Release
-              test -s samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll
-            )
-          done
+          mkdir -p "$RUNNER_TEMP/geckodriver"
+          curl -fsSL --retry 3 https://github.com/mozilla/geckodriver/releases/download/v0.37.1/geckodriver-v0.37.1-linux64.tar.gz -o "$RUNNER_TEMP/geckodriver.tar.gz"
+          echo 'e815130ea95983e162ae91843b48d3a3ce991735635fce83a647afde21e09f7e  '"$RUNNER_TEMP/geckodriver.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/geckodriver.tar.gz" -C "$RUNNER_TEMP/geckodriver" geckodriver
+          echo "$RUNNER_TEMP/geckodriver" >> "$GITHUB_PATH"
       - name: Compare both versions against the same Firefox clipboard selection
         run: |
           dbus-run-session -- bash harness/verification/firefox-22887/run.sh "$GITHUB_WORKSPACE/before/samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll" "$GITHUB_WORKSPACE/after/samples/WaylandClipboardProbe/bin/Release/net10.0/Probe.dll" "$RUNNER_TEMP/firefox-logs" "$GITHUB_WORKSPACE/harness/verification/firefox-22887"

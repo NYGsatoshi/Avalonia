@@ -8,6 +8,22 @@ mkdir -p "$logs"
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 chmod 700 "$XDG_RUNTIME_DIR"
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=GNOME
+# All settings and the test-only Shell extension live in this job's private
+# runtime directory, not in the user's ordinary GNOME profile.
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+export XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
+export XDG_CACHE_HOME="$XDG_RUNTIME_DIR/cache"
+export MUTTER_TEST_FOCUS_DIR="$XDG_RUNTIME_DIR/focus"
+mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$MUTTER_TEST_FOCUS_DIR"
+dbus-update-activation-environment XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME XDG_SESSION_TYPE XDG_CURRENT_DESKTOP
+extension="$XDG_DATA_HOME/gnome-shell/extensions/avalonia-22887-ci@localhost"
+mkdir -p "$extension"
+cp "$harness/focus-extension/metadata.json" "$harness/focus-extension/extension.js" "$extension/"
+gsettings set org.gnome.shell welcome-dialog-last-shown-version "$(gnome-shell --version | awk '{print $NF}')"
+gsettings set org.gnome.shell disable-user-extensions false
+gsettings set org.gnome.shell enabled-extensions "['avalonia-22887-ci@localhost']"
+gsettings set org.gnome.desktop.interface enable-animations false
+gsettings get org.gnome.shell enabled-extensions | tee "$logs/enabled-extensions.log"
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 export MOZ_ENABLE_WAYLAND=1 GDK_BACKEND=wayland
 unset DISPLAY WAYLAND_DISPLAY SWAYSOCK
@@ -34,7 +50,7 @@ firefox --version | tee "$logs/firefox-version.log"
 dpkg-query -W firefox gnome-shell mutter pipewire python3-gi > "$logs/packages.log"
 pipewire > "$logs/pipewire.log" 2>&1 &
 pipewire_pid=$!
-gnome-shell --wayland --headless --no-x11 --virtual-monitor 1280x720 \
+gnome-shell --mode=user --wayland --headless --no-x11 --virtual-monitor 1280x720 \
     --wayland-display wayland-22887 > "$logs/gnome-shell.log" 2>&1 &
 shell_pid=$!
 for _ in $(seq 1 150); do
@@ -49,6 +65,13 @@ done
 test -S "$XDG_RUNTIME_DIR/wayland-22887"
 grep -q 'CreateSession' "$logs/remote-desktop-introspection.log"
 export WAYLAND_DISPLAY=wayland-22887
+for _ in $(seq 1 150); do
+    if [[ -f "$MUTTER_TEST_FOCUS_DIR/ready" ]]; then break; fi
+    kill -0 "$shell_pid"
+    sleep .2
+done
+test -f "$MUTTER_TEST_FOCUS_DIR/ready"
+gnome-extensions info avalonia-22887-ci@localhost | tee "$logs/focus-extension.log"
 timeout 10s wayland-info > "$logs/wayland-info.log"
 python3 - "$logs/wayland-info.log" <<'PY'
 import re

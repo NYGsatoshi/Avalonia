@@ -28,6 +28,46 @@ bus = "org.gnome.Mutter.RemoteDesktop"
 root = "/org/gnome/Mutter/RemoteDesktop"
 session_interface = bus + ".Session"
 here = Path(__file__).resolve().parent
+focus_dir = Path(os.environ["MUTTER_TEST_FOCUS_DIR"])
+
+
+def request_focus(phase):
+    status = focus_dir / "status.json"
+    status.unlink(missing_ok=True)
+    temporary = focus_dir / "request.tmp"
+    temporary.write_text(phase + "\n")
+    temporary.replace(focus_dir / "request")
+
+
+def wait_focus(phase, seconds=15):
+    deadline = time.monotonic() + seconds
+    state = None
+    while time.monotonic() < deadline:
+        try:
+            state = json.loads((focus_dir / "status.json").read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            time.sleep(.1)
+            continue
+        if state.get("request") == phase and state.get("focused") and not state.get("overview") and state.get("normal"):
+            (logs / (phase + "-compositor-focus.json")).write_text(json.dumps(state, ensure_ascii=False, indent=2))
+            print("MUTTER_FOCUS_PASS:", phase, json.dumps(state, ensure_ascii=False), flush=True)
+            return state
+        time.sleep(.1)
+    raise RuntimeError(f"Mutter did not give normal keyboard focus to {phase}: {state}")
+
+
+def wait_firefox_keyboard_enter():
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        trace = (logs / "firefox.log").read_text(errors="replace")
+        events = [line for line in trace.splitlines()
+                  if re.search(r"wl_keyboard[#@]\d+\.(?:enter|leave)\(", line)]
+        (logs / "firefox-keyboard-focus.log").write_text("\n".join(events) + "\n")
+        if events and ".enter(" in events[-1]:
+            print("FIREFOX_WAYLAND_FOCUS:", events[-1], flush=True)
+            return
+        time.sleep(.1)
+    raise RuntimeError("Firefox did not receive wl_keyboard.enter")
 
 
 class MutterSession:
@@ -127,17 +167,27 @@ def source_trace():
 def run_probe(phase, path, payloads):
     output = logs / (phase + ".probe.log")
     expected = "--observe" if phase == "before" else original
+    request_focus(phase)
     with output.open("wb") as log:
-        result = subprocess.run(["dotnet", path, expected],
+        process = subprocess.Popen(["dotnet", path, expected],
             env=dict(os.environ, WAYLAND_DEBUG="client"),
-            stdout=log, stderr=subprocess.STDOUT, timeout=45)
+            stdout=log, stderr=subprocess.STDOUT)
+        try:
+            returncode = process.wait(timeout=45)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+    # The probe may finish immediately after it obtains keyboard focus; retain
+    # the compositor acknowledgement and actual client-side protocol trace.
+    wait_focus(phase, seconds=3)
     body = output.read_text(errors="replace")
     lines = body.splitlines()
     print("\n".join(line for line in lines if line.startswith(
         ("Clipboard:", "TextBox:", "PROBE_PASS"))), flush=True)
-    if result.returncode:
+    if returncode:
         print("\n".join(lines[-100:]), flush=True)
-    assert result.returncode == 0 and "PROBE_PASS" in lines, phase
+    assert returncode == 0 and "PROBE_PASS" in lines, phase
     clipboard = base64.b64decode(re.search(r"^CLIPBOARD_BASE64 (.*)$", body, re.M).group(1), validate=True)
     textbox = base64.b64decode(re.search(r"^TEXTBOX_BASE64 (.*)$", body, re.M).group(1), validate=True)
 
@@ -184,11 +234,15 @@ def verify(driver, remote):
     # Prime the virtual keyboard while only the isolated shell is running.
     remote.key(42, True)
     remote.key(42, False)
+    request_focus("firefox")
     driver.open()
+    wait_focus("firefox")
+    wait_firefox_keyboard_enter()
     driver.click_payload()
     assert driver.script("return window.selectPayload();") == original
     state = driver.state("selected")
     assert state["focused"] and state["selection"] == original, state
+    wait_focus("firefox")
     remote.copy()
     state = wait_copy(driver, "after-mutter-keyboard-copy")
     copy_method = "mutter-native-keyboard"
@@ -203,6 +257,9 @@ def verify(driver, remote):
     sources = source_trace()
     selection_events = [line for line in sources if ".set_selection(" in line and "wl_data_source" in line]
     assert selection_events, sources
+    serials = [int(match.group(1)) for line in selection_events
+               for match in re.finditer(r"\.set_selection\(wl_data_source[#@]\d+,\s*(\d+)\)", line)]
+    assert serials and all(serial > 0 for serial in serials), ("Invalid input serial", selection_events)
     assert any('.offer("' + mime + '")' in line for mime in known for line in sources), sources
 
     payloads = {}

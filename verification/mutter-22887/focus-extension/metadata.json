@@ -1,0 +1,9 @@
+{
+  "uuid": "avalonia-22887-ci@localhost",
+  "name": "Avalonia 22887 CI window focus",
+  "description": "Focuses only the two synthetic test windows in the isolated GNOME CI session.",
+  "shell-version": [
+    "50"
+  ],
+  "version": 1
+}

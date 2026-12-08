@@ -10,6 +10,8 @@ import time
 
 from gi.repository import Gio, GLib
 
+from mime_types import decode_mime_types
+
 # Reuse the successfully tested Firefox WebDriver client, not the Sway input
 # or clipboard acquisition paths.
 import importlib.util
@@ -106,7 +108,9 @@ class MutterSession:
             if self.owners and self.owners[-1].get("mime-types"):
                 options = self.owners[-1]
                 assert not options.get("session-is-owner", False), options
-                return options["mime-types"]
+                decoded = decode_mime_types(options["mime-types"])
+                if decoded:
+                    return decoded
             time.sleep(.05)
         raise RuntimeError("No external selection owner with MIME offers")
 
@@ -168,19 +172,22 @@ def run_probe(phase, path, payloads):
     output = logs / (phase + ".probe.log")
     expected = "--observe" if phase == "before" else original
     request_focus(phase)
+    gate = focus_dir / (phase + ".go")
+    gate.unlink(missing_ok=True)
     with output.open("wb") as log:
         process = subprocess.Popen(["dotnet", path, expected],
-            env=dict(os.environ, WAYLAND_DEBUG="client"),
+            env=dict(os.environ, WAYLAND_DEBUG="client", MUTTER_PROBE_GATE=str(gate)),
             stdout=log, stderr=subprocess.STDOUT)
         try:
+            wait_focus(phase)
+            gate.write_text("focused\n")
             returncode = process.wait(timeout=45)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+        except BaseException:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            print("\n".join(output.read_text(errors="replace").splitlines()[-100:]), flush=True)
             raise
-    # The probe may finish immediately after it obtains keyboard focus; retain
-    # the compositor acknowledgement and actual client-side protocol trace.
-    wait_focus(phase, seconds=3)
     body = output.read_text(errors="replace")
     lines = body.splitlines()
     print("\n".join(line for line in lines if line.startswith(
@@ -188,6 +195,7 @@ def run_probe(phase, path, payloads):
     if returncode:
         print("\n".join(lines[-100:]), flush=True)
     assert returncode == 0 and "PROBE_PASS" in lines, phase
+    assert any(re.search(r"wl_keyboard[#@]\d+\.enter\(", line) for line in lines), (phase, "No Wayland keyboard focus")
     clipboard = base64.b64decode(re.search(r"^CLIPBOARD_BASE64 (.*)$", body, re.M).group(1), validate=True)
     textbox = base64.b64decode(re.search(r"^TEXTBOX_BASE64 (.*)$", body, re.M).group(1), validate=True)
 
@@ -294,6 +302,10 @@ def verify(driver, remote):
         pattern = rf'wl_data_source[#@]{source_id}\.send\("{re.escape(record["selected_mime"])}"'
         assert any(re.search(pattern, line) for line in all_sources), record
 
+    # Preserve the order and duplicates in the actual Wayland offers. Both
+    # revisions must receive the same input from the same selection owner.
+    assert records["before"]["offers"] == records["after"]["offers"], records
+    assert remote.wait_owner() == types, "Selection changed during probes"
     before = records["before"]["value"]
     result = {
         "compositor": "GNOME Shell / Mutter", "copy_method": copy_method,
@@ -301,6 +313,7 @@ def verify(driver, remote):
         "before": records["before"], "after": records["after"],
         "before_reproduced": before != original,
         "before_matches_reported_escape": before == "".join("\\%02X" % b for b in original.encode()),
+        "before_matches_unicode_escape": before == "".join("\\u%04x" % ord(c) for c in original),
         "after_correct": records["after"]["value"] == original,
     }
     (logs / "mutter-comparison.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))

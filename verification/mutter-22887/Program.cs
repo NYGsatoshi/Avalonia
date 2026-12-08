@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.IO;
 using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
@@ -25,6 +26,18 @@ public sealed class ProbeApp : Application
         {
             try
             {
+                // The controller releases this gate only after Mutter confirms
+                // focus on this particular probe window.
+                var gate = Environment.GetEnvironmentVariable("MUTTER_PROBE_GATE")
+                    ?? throw new InvalidOperationException("Missing compositor focus gate");
+                var focusDeadline = DateTime.UtcNow.AddSeconds(25);
+                while (!File.Exists(gate))
+                {
+                    if (DateTime.UtcNow >= focusDeadline)
+                        throw new TimeoutException("Compositor focus was not acknowledged");
+                    await Task.Delay(50);
+                }
+
                 var clipboard = window.Clipboard ?? throw new InvalidOperationException("No clipboard");
                 var deadline = DateTime.UtcNow.AddSeconds(15);
                 while (!(await clipboard.GetDataFormatsAsync()).Contains(DataFormat.Text))

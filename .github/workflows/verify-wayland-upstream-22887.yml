@@ -1,0 +1,143 @@
+name: Verify clipboard fix against pinned current upstream main
+on:
+  push:
+    branches: [verify/22887-wayland-clipboard-mime-preference]
+    paths:
+      - '.github/workflows/verify-wayland-upstream-22887.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  upstream:
+    if: github.repository == 'NYGsatoshi/Avalonia'
+    name: Upstream main + ${{ matrix.phase }} control
+    runs-on: ubuntu-26.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - phase: before
+            patch: 80df995c7849d70d716a0c76d109323ddd0f5815
+          - phase: after
+            patch: edf2946ebe509ddf1a3aa629f97854237e017882
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.patch }}
+          path: patch-source
+          fetch-depth: 3
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: AvaloniaUI/Avalonia
+          ref: 908e786b37969da08930db65561a9326b7f965e8
+          path: source
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: source/global.json
+      - name: Apply and verify exact control patch on the pinned upstream tree
+        shell: bash
+        env:
+          PATCH_REF: ${{ matrix.patch }}
+        run: |
+          test "$(git -C source rev-parse HEAD)" = 908e786b37969da08930db65561a9326b7f965e8
+          test "$(git -C patch-source rev-parse HEAD)" = "$PATCH_REF"
+          path=src/Avalonia.Wayland/Clipboard/WaylandDataTransfer.cs
+          test "$(git -C source hash-object "$path")" = "$(git -C patch-source rev-parse "91cc8647ccac973ddb68b3880c183a184328495e:$path")"
+          git -C patch-source diff --binary 91cc8647ccac973ddb68b3880c183a184328495e "$PATCH_REF" > "$RUNNER_TEMP/control.patch"
+          git -C source apply --index --check "$RUNNER_TEMP/control.patch"
+          git -C source apply --index "$RUNNER_TEMP/control.patch"
+          git -C source diff --cached --check
+          printf '%s\n' "$path" tests/Avalonia.Wayland.UnitTests/WaylandClipboardMimeTests.cs | sort > "$RUNNER_TEMP/expected-paths"
+          git -C source diff --cached --name-only | sort > "$RUNNER_TEMP/actual-paths"
+          diff -u "$RUNNER_TEMP/expected-paths" "$RUNNER_TEMP/actual-paths"
+          while IFS= read -r file; do
+            test "$(git -C source hash-object "$file")" = "$(git -C patch-source rev-parse "$PATCH_REF:$file")"
+          done < "$RUNNER_TEMP/actual-paths"
+          git -C source diff --cached --stat
+      - name: Install native Wayland test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends sway wl-clipboard wayland-utils libwayland-dev wayland-protocols libgtk-3-dev libxkbcommon-dev libegl1-mesa-dev libgl1-mesa-dri libxkbcommon0 libfontconfig1 dbus-x11
+      - name: Build and run the Wayland unit test project
+        working-directory: source
+        env:
+          PHASE: ${{ matrix.phase }}
+          DOTNET_CLI_TELEMETRY_OPTOUT: 1
+        shell: bash
+        run: |
+          set +e
+          dotnet test --project tests/Avalonia.Wayland.UnitTests/Avalonia.Wayland.UnitTests.csproj --configuration Release --report-trx --results-directory "$RUNNER_TEMP/wayland-results"
+          result=$?
+          set -e
+          export TEST_EXIT_CODE="$result"
+          python3 - <<'PY'
+          import os
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          files = list((pathlib.Path(os.environ["RUNNER_TEMP"]) / "wayland-results").rglob("*.trx"))
+          assert len(files) == 1, f"Expected one TRX, got {files}"
+          root = ET.parse(files[0]).getroot()
+          rows = root.findall(".//{*}UnitTestResult")
+          assert rows, "No tests executed"
+          added = [row for row in rows if "WaylandClipboardMimeTests" in row.attrib["testName"]]
+          assert len(added) == 13, f"Expected 13 added cases, got {len(added)}"
+          failed = [row for row in rows if row.attrib["outcome"] == "Failed"]
+          other = [row for row in rows if row.attrib["outcome"] not in ("Passed", "Failed")]
+          assert not other, [(r.attrib["testName"], r.attrib["outcome"]) for r in other]
+          for row in failed:
+              print("FAILED:", row.attrib["testName"])
+          print(f"Executed {len(rows)} tests: {len(failed)} failed")
+          if os.environ["PHASE"] == "before":
+              expected = [
+                  "Text_Prefers_Explicit_Utf8_Regardless_Of_Offer_Order",
+                  "Text_Preference_Preserves_Other_Formats_And_Their_Order",
+                  "Text_Preference_Selects_Original_Bytes_Instead_Of_Escaped_Plain_Text",
+              ]
+              assert int(os.environ["TEST_EXIT_CODE"]) != 0, "Expected a test failure"
+              assert len(failed) == 3, "Expected exactly three regression failures"
+              for name in expected:
+                  matches = [r for r in failed if "WaylandClipboardMimeTests." + name in r.attrib["testName"]]
+                  assert len(matches) == 1, f"Expected one failure of {name}"
+          else:
+              assert int(os.environ["TEST_EXIT_CODE"]) == 0 and not failed, "Tests did not pass"
+          PY
+      - name: Build XAML tasks and both native probes
+        working-directory: source
+        run: |
+          dotnet build src/Avalonia.Build.Tasks/Avalonia.Build.Tasks.csproj --configuration Release
+          test -s src/Avalonia.Build.Tasks/bin/Release/netstandard2.0/Avalonia.Build.Tasks.dll
+          for suite in wayland dnd; do
+            target="samples/WaylandClipboardProbe-$suite"
+            mkdir -p "$target"
+            cp ../harness/verification/wayland-22887/Probe.csproj "$target/"
+            cp "../harness/verification/$suite-22887/Program.cs" "$target/"
+            dotnet build "$target/Probe.csproj" --configuration Release
+            test -s "$target/bin/Release/net10.0/Probe.dll"
+          done
+      - name: Run native clipboard control
+        working-directory: source
+        run: |
+          dbus-run-session -- bash ../harness/verification/wayland-22887/run.sh '${{ matrix.phase }}' "$GITHUB_WORKSPACE/harness/verification/wayland-22887" "$GITHUB_WORKSPACE/source/samples/WaylandClipboardProbe-wayland/bin/Release/net10.0/Probe.dll" "$RUNNER_TEMP/native-logs"
+      - name: Run native drag and drop control
+        working-directory: source
+        run: |
+          dbus-run-session -- bash ../harness/verification/dnd-22887/run.sh '${{ matrix.phase }}' "$GITHUB_WORKSPACE/harness/verification/dnd-22887" "$GITHUB_WORKSPACE/source/samples/WaylandClipboardProbe-dnd/bin/Release/net10.0/Probe.dll" "$RUNNER_TEMP/dnd-logs"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upstream-${{ matrix.phase }}-evidence
+          path: |
+            ${{ runner.temp }}/control.patch
+            ${{ runner.temp }}/wayland-results
+            ${{ runner.temp }}/native-logs
+            ${{ runner.temp }}/dnd-logs
+          if-no-files-found: warn

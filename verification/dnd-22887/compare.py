@@ -7,6 +7,8 @@ import subprocess
 import sys
 import time
 
+from wayland_trace import check_wayland
+
 phase, probe, logs_arg = sys.argv[1:]
 logs = Path(logs_arg)
 build = logs / "build"
@@ -97,20 +99,6 @@ def center(node):
     return rect["x"] + rect["width"] // 2, rect["y"] + rect["height"] // 2
 
 
-def check_wayland(source_body, target_body, expected_offers, selected):
-    source_offers = re.findall(r'wl_data_source[#@]\d+\.offer\("([^"]+)"', source_body)
-    assert [mime for mime in source_offers if mime in known] == expected_offers, source_offers
-    assert re.search(r"wl_data_device[#@]\d+\.start_drag\(", source_body), "Missing Wayland drag source"
-    assert re.search(r"wl_data_device[#@]\d+\.enter\(", target_body), "Missing Wayland drag enter"
-    assert re.search(r"wl_data_device[#@]\d+\.drop\(", target_body), "Missing Wayland drop"
-    target_offers = re.findall(r'wl_data_offer[#@]\d+\.offer\("([^"]+)"', target_body)
-    assert [mime for mime in target_offers if mime in known] == expected_offers, target_offers
-    receives = re.findall(r'wl_data_offer[#@]\d+\.receive\("([^"]+)"', target_body)
-    assert receives == [selected, custom], receives
-    assert re.search(r"wl_data_offer[#@]\d+\.finish\(", target_body), "Missing Wayland drop finish"
-    assert re.search(r"wl_data_source[#@]\d+\.dnd_finished\(", source_body), "Source did not receive dnd_finished"
-
-
 def case(controller, name, order, p, u, offers):
     selected = utf8 if phase == "after" and utf8 in offers else next(m for m in offers if m in (plain, utf8))
     expected = u if selected == utf8 else p
@@ -165,7 +153,8 @@ def case(controller, name, order, p, u, offers):
             assert "DROP_CUSTOM_HEX 000180FF" in tb.splitlines()
             assert [line for line in sb.splitlines() if line.startswith("SENT ")] == ["SENT " + selected, "SENT " + custom]
             assert not any(line.startswith("DRAG_FAILED") for line in sb.splitlines()), sb[-6000:]
-            check_wayland(sb, tb, offers, selected)
+            trace = check_wayland(sb, tb, offers, selected)
+            (logs / (name + ".trace.json")).write_text(json.dumps(trace, indent=2))
             print("DND_CASE_PASS:", json.dumps({"phase": phase, "case": name,
                 "offers": offers, "selected": selected, "text": expected, "binary": "000180FF"},
                 ensure_ascii=False), flush=True)

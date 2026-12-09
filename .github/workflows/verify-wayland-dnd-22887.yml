@@ -36,6 +36,8 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           global-json-file: source/global.json
+      - name: Test drag protocol trace analysis
+        run: python3 harness/verification/dnd-22887/test_wayland_trace.py
       - name: Install Wayland compositor and client tools
         run: |
           sudo apt-get update

@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: AvaloniaUI/Avalonia
-          ref: 908e786b37969da08930db65561a9326b7f965e8
+          ref: 69dc1c1e02e72ffa73f57f28c95cfdc39a976e12
           path: source
           submodules: recursive
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
         env:
           PATCH_REF: ${{ matrix.patch }}
         run: |
-          test "$(git -C source rev-parse HEAD)" = 908e786b37969da08930db65561a9326b7f965e8
+          test "$(git -C source rev-parse HEAD)" = 69dc1c1e02e72ffa73f57f28c95cfdc39a976e12
           test "$(git -C patch-source rev-parse HEAD)" = "$PATCH_REF"
           path=src/Avalonia.Wayland/Clipboard/WaylandDataTransfer.cs
           test "$(git -C source hash-object "$path")" = "$(git -C patch-source rev-parse "91cc8647ccac973ddb68b3880c183a184328495e:$path")"

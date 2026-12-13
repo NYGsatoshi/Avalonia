@@ -40,29 +40,17 @@ class WaylandDataTransfer : IDataTransfer, IAsyncDataTransfer
         if (_formats != null)
             return (_formats, _formatToMime!);
 
-        var (formats, formatToMime) = BuildFormatMap(_mimeTypes);
-        _formats = formats;
-        _formatToMime = formatToMime;
-        return (formats, formatToMime);
-    }
-
-    internal static (DataFormat[] formats, Dictionary<DataFormat, string> formatToMime) BuildFormatMap(
-        string[] mimeTypes)
-    {
         var formatToMime = new Dictionary<DataFormat, string>();
         var formats = new List<DataFormat>();
-        foreach (var mime in mimeTypes)
+        foreach (var mime in _mimeTypes)
         {
             var format = WaylandMimeMapper.FromMimeType(mime);
-            if (format == null)
-                continue;
-
-            if (formatToMime.TryAdd(format, mime))
+            if (format != null && formatToMime.TryAdd(format, mime))
                 formats.Add(format);
-            else if (DataFormat.Text.Equals(format) && mime == WaylandMimeMapper.MimeTextPlainUtf8)
-                formatToMime[format] = mime;
         }
-        return (formats.ToArray(), formatToMime);
+        _formats = formats.ToArray();
+        _formatToMime = formatToMime;
+        return (_formats, _formatToMime);
     }
 
     private DataFormat[] GetFormats() => BuildFormats().formats;
